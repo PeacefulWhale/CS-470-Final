@@ -51,11 +51,8 @@ class RBPF:
         self.seen = False  # the target has been detected at least once
         self.moved = True  # the first scan is always used
         self.lost = False  # set when even the best particle cannot explain the scan
-        dt, q = cfg.dt, f.q_accel
-        I2 = np.eye(2)
-        self.F = np.block([[I2, dt * I2], [0 * I2, I2]])  # constant-velocity model
-        # White-noise acceleration with spectral density q.
-        self.Q = q * np.block([[dt**3 / 3 * I2, dt**2 / 2 * I2], [dt**2 / 2 * I2, dt * I2]])
+        I2, dt = np.eye(2), cfg.dt
+        self.F = np.block([[I2, dt * I2], [0 * I2, I2]])  # constant-velocity model, one step
 
     def uniform_poses(self, n):
         L, r = self.cfg.arena.L, self.cfg.arena.r
@@ -71,22 +68,33 @@ class RBPF:
         self.poses = motion_step(self.poses, odom_from_cmd(v, w, self.cfg.dt), self.alpha, L, r, rng=self.rng)
         self.mu, self.P = self.target_predict(self.mu, self.P)
 
-    def target_predict(self, mu, P):
-        """Constant-velocity Kalman predict mu' = F mu, P' = F P F^T + Q, then two physical constraints
-        on the mean: the target cannot leave the arena (a mean that crosses a wall is put back on the
-        boundary [r, L - r] with its velocity into that wall zeroed), and it cannot exceed its top
-        speed v_max (the velocity is scaled back onto that circle)."""
-        L, r = self.cfg.arena.L, self.cfg.arena.r
-        mu = mu @ self.F.T
-        P = self.F @ P @ self.F.T + self.Q
-        speed = np.hypot(mu[:, 2], mu[:, 3])
-        mu[:, 2:] *= np.minimum(1.0, self.cfg.target.v_max / np.maximum(speed, 1e-9))[:, None]
-        for i in (0, 1):  # x then y
-            low, high = mu[:, i] < r, mu[:, i] > L - r
-            mu[:, i] = np.clip(mu[:, i], r, L - r)
-            mu[low, i + 2] = np.maximum(mu[low, i + 2], 0.0)
-            mu[high, i + 2] = np.minimum(mu[high, i + 2], 0.0)
-        return mu, P
+    def target_predict(self, mu, P, steps=1):
+        """Constant-velocity Kalman predict over `steps` time steps: mu' = F mu, P' = F P F^T + Q.
+
+        Two physical constraints act on the mean after every step: the target cannot leave the arena
+        (a mean that crosses a wall is put back on the boundary [r, L - r] with its velocity into that
+        wall zeroed), and it cannot exceed its top speed v_max (the velocity is scaled back onto that
+        circle). They never touch P, and the exact discretization of white-noise acceleration composes
+        (n steps of dt = one step of T = n dt), so P is predicted in one shot with
+            F_T = [[I, T I], [0, I]],   Q_T = q [[T^3/3 I, T^2/2 I], [T^2/2 I, T I]].
+        """
+        L, r, T, q = self.cfg.arena.L, self.cfg.arena.r, steps * self.cfg.dt, self.cfg.filter.q_accel
+        for _ in range(steps):
+            mu = mu @ self.F.T
+            speed = np.hypot(mu[:, 2], mu[:, 3])
+            mu[:, 2:] *= np.minimum(1.0, self.cfg.target.v_max / np.maximum(speed, 1e-9))[:, None]
+            for i in (0, 1):  # x then y
+                low, high = mu[:, i] < r, mu[:, i] > L - r
+                mu[:, i] = np.clip(mu[:, i], r, L - r)
+                mu[low, i + 2] = np.maximum(mu[low, i + 2], 0.0)
+                mu[high, i + 2] = np.minimum(mu[high, i + 2], 0.0)
+        # F_T P F_T^T written out (numpy's batched 4x4 matmul is slow): left-multiplying by F_T adds
+        # T * (velocity rows) to the position rows; right-multiplying by F_T^T does the same to the columns.
+        P = P.copy()
+        P[:, :2] += T * P[:, 2:]
+        P[:, :, :2] += T * P[:, :, 2:]
+        I2 = np.eye(2)
+        return mu, P + q * np.block([[T**3 / 3 * I2, T**2 / 2 * I2], [T**2 / 2 * I2, T * I2]])
 
     # ------------------------------------------------------------ update
     def update(self, z):
@@ -106,7 +114,8 @@ class RBPF:
             self.inject(f.inject_frac)
         x, y, th = self.poses[:, :1], self.poses[:, 1:2], self.poses[:, 2:]
         phi = th + self.angles  # (M, N) world bearing of every beam
-        z_wall = ray_wall(x, y, phi, L)
+        cs = np.cos(phi), np.sin(phi)
+        z_wall = ray_wall(x, y, phi, L, cs)
         resid = z - z_wall - self.cfg.noise.mu_b
         sd = np.sqrt(self.sig2)
 
@@ -118,8 +127,8 @@ class RBPF:
 
         hits = resid < -f.gate_k * sd  # (M, N) target hits under each particle's pose
         if f.neg_info:
-            loglik += self.negative_information(x, y, phi, z, hits)
-        innov = self.target_update(x, y, phi, z, hits)
+            loglik += self.negative_information(x, y, cs, z, hits)
+        innov = self.target_update(x, y, cs, z, hits)
         if f.target_in_weights:
             loglik += innov
 
@@ -134,7 +143,7 @@ class RBPF:
             if self.ess() < f.ess_frac * self.M:
                 self.resample()
 
-    def target_update(self, x, y, phi, z, hits):
+    def target_update(self, x, y, cs, z, hits):
         """Kalman update of each particle's target from its gated hits; returns log N(nu; 0, S) per particle.
 
         A hit at range z on bearing phi becomes a center measurement p = hunter + (z - mu_b + c) u,
@@ -149,7 +158,7 @@ class RBPF:
         if not has.any():
             return out
         r, mu_b = self.cfg.arena.r, self.cfg.noise.mu_b
-        c, s = np.cos(phi), np.sin(phi)
+        c, s = cs  # (cos phi, sin phi) of every beam
         rng_c = z - mu_b + np.pi * r / 4
         k = np.maximum(n, 1)[:, None]
         p = (
@@ -161,21 +170,23 @@ class RBPF:
         Rxx = (hits * (sa * c**2 + sp * s**2)).sum(1) / k[:, 0]
         Ryy = (hits * (sa * s**2 + sp * c**2)).sum(1) / k[:, 0]
         Rxy = (hits * ((sa - sp) * c * s)).sum(1) / k[:, 0]
-        R = np.stack([np.stack([Rxx, Rxy], -1), np.stack([Rxy, Ryy], -1)], -2)
 
+        # Standard KF update with H = [I 0], 2x2 algebra written out elementwise:
+        #   S = H P H^T + R,  K = P H^T S^-1,  mu += K nu,  P -= K S K^T = K H P.
         mu, P = self.mu[has], self.P[has]
         nu = p[has] - mu[:, :2]
-        S = P[:, :2, :2] + R[has]
-        S_inv = np.linalg.inv(S)
-        K = P[:, :, :2] @ S_inv  # (m, 4, 2)
-        self.mu[has] = mu + (K @ nu[..., None])[..., 0]
-        P = P - K @ S @ K.transpose(0, 2, 1)
+        Sxx, Syy, Sxy = P[:, 0, 0] + Rxx[has], P[:, 1, 1] + Ryy[has], P[:, 0, 1] + Rxy[has]
+        det = Sxx * Syy - Sxy**2
+        Si = np.stack([np.stack([Syy, -Sxy], -1), np.stack([-Sxy, Sxx], -1)], -2) / det[:, None, None]
+        K = P[:, :, :1] * Si[:, None, 0] + P[:, :, 1:2] * Si[:, None, 1]  # (m, 4, 2) = P[:, :, :2] @ Si
+        self.mu[has] = mu + K[:, :, 0] * nu[:, :1] + K[:, :, 1] * nu[:, 1:]
+        P = P - K[:, :, :1] * P[:, None, 0] - K[:, :, 1:] * P[:, None, 1]  # P - K @ P[:, :2]
         self.P[has] = 0.5 * (P + P.transpose(0, 2, 1))
-        maha = np.einsum("mi,mij,mj->m", nu, S_inv, nu)
-        out[has] = -0.5 * maha - 0.5 * np.log(np.linalg.det(2 * np.pi * S))
+        maha = (Syy * nu[:, 0] ** 2 - 2 * Sxy * nu[:, 0] * nu[:, 1] + Sxx * nu[:, 1] ** 2) / det
+        out[has] = -0.5 * maha - 0.5 * np.log((2 * np.pi) ** 2 * det)
         return out
 
-    def negative_information(self, x, y, phi, z, hits):
+    def negative_information(self, x, y, cs, z, hits):
         """Down-weight particles whose predicted target sits in the path of a beam that read past it.
 
         For a non-hit beam: a = distance of mu along the ray, d = perpendicular offset, with
@@ -183,18 +194,21 @@ class RBPF:
             p_occ = P(|d| < r) * P(0 < a < z)   (Gaussian, axes treated as independent)
         and the beam contributes log(1 - (1 - eps) p_occ). P_pos is inflated by p_occ * sigma_inf^2
         so a contradicted belief widens until it is re-acquired.
+        The CDFs are only evaluated where the ray passes within r + 6 sigma_perp of mu; elsewhere
+        p_occ < 1e-9 and is set to zero (most beams, once the target is localized).
         """
         f, r = self.cfg.filter, self.cfg.arena.r
-        c, s = np.cos(phi), np.sin(phi)
+        c, s = cs
         gx, gy = self.mu[:, :1] - x, self.mu[:, 1:2] - y
         a = gx * c + gy * s  # along the ray
         d = c * gy - s * gx  # signed perpendicular offset
         Pxx, Pyy, Pxy = self.P[:, :1, 0], self.P[:, 1:2, 1], self.P[:, :1, 1]
         s_par = np.sqrt(c * c * Pxx + 2 * c * s * Pxy + s * s * Pyy)
         s_perp = np.sqrt(s * s * Pxx - 2 * c * s * Pxy + c * c * Pyy)
-        p_perp = ndtr((r - d) / s_perp) - ndtr((-r - d) / s_perp)
-        p_along = ndtr((z - a) / s_par) - ndtr(-a / s_par)
-        p_occ = np.where(hits, 0.0, p_perp * p_along)
+        near = ~hits & (np.abs(d) < r + 6 * s_perp)
+        d, s_perp, a, s_par, zn = d[near], s_perp[near], a[near], s_par[near], np.broadcast_to(z, hits.shape)[near]
+        p_occ = np.zeros(hits.shape)
+        p_occ[near] = (ndtr((r - d) / s_perp) - ndtr((-r - d) / s_perp)) * (ndtr((zn - a) / s_par) - ndtr(-a / s_par))
         inflate = p_occ.sum(axis=1) * f.ni_inflate**2
         self.P[:, 0, 0] += inflate
         self.P[:, 1, 1] += inflate
@@ -254,7 +268,7 @@ class RBPF:
         L, r = self.cfg.arena.L, self.cfg.arena.r
         for v, w in controls:
             poses = motion_step(poses, odom_from_cmd(v, w, self.cfg.dt), self.alpha, L, r, rng=self.rng)
-            mu, P = self.target_predict(mu, P)
+        mu, P = self.target_predict(mu, P, steps=len(controls))
         return [poses, mu, P, log_w]
 
 
@@ -271,27 +285,25 @@ def fold_belief(poses, mu, P, w, L):
     """
     best = np.argmax(w)
     folded, k = fold(poses, poses[best], L)
-    a = k * np.pi / 2
-    c, s = np.cos(a), np.sin(a)
-    Rk = np.stack([np.stack([c, -s], -1), np.stack([s, c], -1)], -2)  # (M, 2, 2)
-    T = np.zeros((len(w), 4, 4))
-    T[:, :2, :2] = T[:, 2:, 2:] = Rk
-    center = np.array([L / 2, L / 2])
-    mu_f = np.concatenate(
-        [
-            center + ((mu[:, :2] - center)[:, None] @ Rk.transpose(0, 2, 1))[:, 0],
-            (mu[:, None, 2:] @ Rk.transpose(0, 2, 1))[:, 0],
-        ],
-        axis=1,
+    c, s = np.round(np.cos(k * np.pi / 2)), np.round(np.sin(k * np.pi / 2))  # exact 0 / +-1
+    dx, dy = mu[:, 0] - L / 2, mu[:, 1] - L / 2
+    mu_f = np.column_stack(
+        [L / 2 + c * dx - s * dy, L / 2 + s * dx + c * dy, c * mu[:, 2] - s * mu[:, 3], s * mu[:, 2] + c * mu[:, 3]]
     )
-    P_f = T @ P @ T.transpose(0, 2, 1)
+    # sum_m w_m T_m P_m T_m^T has only four distinct rotations T: sum the P_m per rotation first.
+    P_by_k = (np.stack([w * (k == j) for j in range(4)]) @ P.reshape(len(w), 16)).reshape(4, 4, 4)
+    P_mean = np.zeros((4, 4))
+    for j in range(4):
+        cj, sj = round(np.cos(j * np.pi / 2)), round(np.sin(j * np.pi / 2))
+        T = np.kron(np.eye(2), np.array([[cj, -sj], [sj, cj]]))
+        P_mean += T @ P_by_k[j] @ T.T
 
     ref_th = folded[best, 2]
     st = np.column_stack([folded[:, :2], angle_diff(folded[:, 2], ref_th), mu_f])  # heading relative to best
     mean = w @ st
     e = st - mean
     cov = (e * w[:, None]).T @ e
-    cov[3:, 3:] += np.einsum("m,mij->ij", w, P_f)
+    cov[3:, 3:] += P_mean
     mean[2] = angle_diff(mean[2] + ref_th, 0.0)
     return mean, cov, folded
 

@@ -53,7 +53,7 @@ def test_target_kalman_update_matches_hand_computation():
     cfg, pf = one_particle_filter()
     z = np.array([[3.5]])  # one beam straight ahead (phi = 0) hits the target surface at x = 5.5
     x, y, phi = pf.poses[:, :1], pf.poses[:, 1:2], np.zeros((1, 1))
-    pf.target_update(x, y, phi, z, np.array([[True]]))
+    pf.target_update(x, y, (np.cos(phi), np.sin(phi)), z, np.array([[True]]))
     # Hand computation: center measurement p = (2 + 3.5 + pi r / 4, 6), H = [I 0],
     # R = diag(sigma_along^2, r^2 / 3) because the ray points along +x.
     r = cfg.arena.r

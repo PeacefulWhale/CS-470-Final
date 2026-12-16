@@ -13,16 +13,17 @@ def angle_diff(a, b):
     return (np.asarray(a) - b + np.pi) % (2 * np.pi) - np.pi
 
 
-def ray_wall(x, y, phi, L):
+def ray_wall(x, y, phi, L, cs=None):
     """Distance from a point inside the box [0, L]^2 to the wall along phi.
 
     For each axis the ray leaves through the far wall (L if moving +, 0 if moving -):
-    t_x = (L - x)/cos phi or -x/cos phi, likewise t_y. The hit is min(t_x, t_y).
+    t_x = (L - x)/|cos phi| or x/|cos phi|, likewise t_y (a zero cosine gives inf). The hit is
+    min(t_x, t_y). cs = (cos phi, sin phi) may be passed in if already computed.
     """
-    c, s = np.cos(phi), np.sin(phi)
+    c, s = cs if cs is not None else (np.cos(phi), np.sin(phi))
     with np.errstate(divide="ignore"):
-        tx = np.where(c > 0, (L - x) / c, np.where(c < 0, -x / c, np.inf))
-        ty = np.where(s > 0, (L - y) / s, np.where(s < 0, -y / s, np.inf))
+        tx = np.where(c > 0, L - x, x) / np.abs(c)
+        ty = np.where(s > 0, L - y, y) / np.abs(s)
     return np.minimum(tx, ty)
 
 
