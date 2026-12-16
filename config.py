@@ -52,13 +52,35 @@ class Control:
 
 
 @dataclass
+class Filter:
+    M: int = 2000  # particles
+    # Likelihood tempering: beta = beta0 * min(1, B_eff / N). beta0 = 1 with a finite
+    # B_eff is the textbook beam-count rule; see the Milestone 2 notes for the tuning.
+    beta0: float = 0.8
+    B_eff: float = np.inf
+    ess_frac: float = 0.5  # resample when ESS < ess_frac * M
+    # Weight of the uniform "unexplained reading" term in the beam mixture.
+    w_rand: float = 0.05
+    # Filter motion noise = alpha_scale * true alpha.
+    alpha_scale: float = 1.0
+    # Fraction of particles re-drawn uniformly per update while the filter is lost.
+    inject_frac: float = 0.05
+    # Tiny jitter floor added after resampling [ft, ft, rad].
+    rough: tuple = (1e-3, 1e-3, 1e-3)
+
+
+@dataclass
 class Config:
     arena: Arena = field(default_factory=Arena)
-    hunter: Robot = field(default_factory=Robot)
-    target: Robot = field(default_factory=lambda: Robot(v_max=3.0, w_max=np.pi))
+    hunter: Robot = field(default_factory=lambda: Robot(v_max=4.0, w_max=1.5 * np.pi))
+    target: Robot = field(default_factory=lambda: Robot(v_max=4.0, w_max=np.pi))
     sensors: Sensors = field(default_factory=Sensors)
     noise: Noise = field(default_factory=Noise)
     control: Control = field(default_factory=Control)
+    filter: Filter = field(default_factory=Filter)
+    target_present: bool = (
+        True  # False: empty arena (Milestone 2), the target is never sensed or hit
+    )
     dt: float = 0.05  # 20 Hz
     T: float = 30.0  # match length [s]
 

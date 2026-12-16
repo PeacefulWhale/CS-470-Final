@@ -14,8 +14,9 @@ when the target velocity is well known and falls to 0 (pure pursuit) when it is 
 """
 
 import numpy as np
-
 from geometry import angle_diff
+from rbpf import RBPF
+from sim import random_maneuver
 
 
 def command(belief, v_prev, robot, ctrl):
@@ -48,6 +49,16 @@ def command(belief, v_prev, robot, ctrl):
     return v, w
 
 
+def oracle_belief(truth):
+    """A belief equal to the ground truth, with (almost) zero covariance."""
+    return {
+        "hunter": truth["hunter"].copy(),
+        "target": truth["target"][[0, 1, 3, 4]].copy(),
+        "cov": np.eye(7) * 1e-9,
+        "locked": True,
+    }
+
+
 class OracleAgent:
     """Steers with the exact ground truth (Milestone 1 and the oracle baseline)."""
 
@@ -55,12 +66,68 @@ class OracleAgent:
         self.cfg, self.v = cfg, 0.0
 
     def act(self, z, truth):
-        belief = {
-            "hunter": truth["hunter"].copy(),
-            "target": truth["target"][[0, 1, 3, 4]].copy(),
-            "cov": np.eye(7) * 1e-9,
-            "locked": True,
-        }
+        belief = oracle_belief(truth)
         v, w = command(belief, self.v, self.cfg.hunter, self.cfg.control)
         self.v = v
+        return v, w, belief
+
+
+class Wander:
+    """Scripted test driving for the empty arena: random maneuvers, turning back from walls.
+
+    It peeks at the true pose only to avoid driving into walls; it is a test harness, not the hunter's brain.
+    """
+
+    def __init__(self, cfg, rng):
+        self.cfg, self.rng = cfg, rng
+        self.v, self.w, self.left = 0.0, 0.0, 0.0
+
+    def __call__(self, truth):
+        L, robot = self.cfg.arena.L, self.cfg.hunter
+        x, y, th = truth["hunter"]
+        to_center = angle_diff(np.arctan2(L / 2 - y, L / 2 - x), th)
+        near_wall = min(x, y, L - x, L - y) < 1.5
+        if near_wall and abs(to_center) > np.pi / 4:
+            self.left = 0.0
+            return 0.0, np.sign(to_center) * robot.w_max
+        if self.left <= 0:
+            self.v, self.w, self.left = random_maneuver(robot, self.rng)
+        self.left -= self.cfg.dt
+        return self.v, self.w
+
+
+class FilterAgent:
+    """Runs the RBPF on the sensor readings and drives with drive = "wander" | "oracle".
+
+    The logged belief is always the filter's. In Milestones 2-3 the steering comes from a test
+    driver so that filter errors cannot feed back into the trajectory.
+    """
+
+    def __init__(self, cfg, rng, drive="wander", log_particles=False):
+        drive_rng, filter_rng = rng.spawn(2)
+        self.cfg, self.drive, self.log_particles = cfg, drive, log_particles
+        self.pf = RBPF(cfg, filter_rng)
+        self.wander = Wander(cfg, drive_rng)
+        self.u = None  # last command, needed for the next predict step
+
+    def act(self, z, truth):
+        if self.u is not None:
+            self.pf.predict(*self.u)
+        self.pf.update(z)
+        mean, cov_h, folded = self.pf.fold_to_mode()
+        cov = np.eye(7) * 1e6  # target block unknown until Milestone 3
+        cov[:3, :3] = cov_h
+        belief = {"hunter": mean, "target": np.zeros(4), "cov": cov, "locked": False}
+        if self.log_particles:
+            belief["particles"] = folded
+        if self.drive == "wander":
+            v, w = self.wander(truth)
+        else:
+            v, w = command(
+                oracle_belief(truth),
+                self.u[0] if self.u else 0.0,
+                self.cfg.hunter,
+                self.cfg.control,
+            )
+        self.u = (v, w)
         return v, w, belief

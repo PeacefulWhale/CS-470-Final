@@ -9,7 +9,6 @@ Random streams (paired Monte Carlo): each trial seed spawns four independent gen
 """
 
 import numpy as np
-
 from config import Config, sensor_angles
 from geometry import angle_diff, ray_circle, ray_wall
 
@@ -64,8 +63,16 @@ def motion_step(pose, odom, alpha, L=None, r=0.0, rng=None):
 def spawn(cfg: Config, rng):
     """Random poses: hunter in the left half, target in the right half, uniform headings."""
     L, r = cfg.arena.L, cfg.arena.r
-    hunter = np.array([rng.uniform(r, L / 2 - r), rng.uniform(r, L - r), rng.uniform(-np.pi, np.pi)])
-    target = np.array([rng.uniform(L / 2 + r, L - r), rng.uniform(r, L - r), rng.uniform(-np.pi, np.pi)])
+    hunter = np.array(
+        [rng.uniform(r, L / 2 - r), rng.uniform(r, L - r), rng.uniform(-np.pi, np.pi)]
+    )
+    target = np.array(
+        [
+            rng.uniform(L / 2 + r, L - r),
+            rng.uniform(r, L - r),
+            rng.uniform(-np.pi, np.pi),
+        ]
+    )
     return hunter, target
 
 
@@ -77,7 +84,11 @@ def random_maneuver(robot, rng):
     if kind == 0:
         return robot.v_max, 0.0, dur
     if kind == 1:
-        return robot.v_max * rng.uniform(0.5, 1.0), sign * robot.w_max * rng.uniform(0.15, 0.5), dur
+        return (
+            robot.v_max * rng.uniform(0.5, 1.0),
+            sign * robot.w_max * rng.uniform(0.15, 0.5),
+            dur,
+        )
     if kind == 2:
         return 0.0, sign * robot.w_max, dur
     return 0.0, 0.0, dur
@@ -97,7 +108,9 @@ def target_script(start, cfg: Config, rng, n_steps):
     for k in range(1, n_steps + 1):
         if left <= 0:
             v, w, left = random_maneuver(robot, rng)
-        nxt = motion_step(pose, odom_from_cmd(v, w, dt), None)  # unclamped, to detect a wall
+        nxt = motion_step(
+            pose, odom_from_cmd(v, w, dt), None
+        )  # unclamped, to detect a wall
         if not (r <= nxt[0] <= L - r and r <= nxt[1] <= L - r):
             goal = rng.uniform(L / 4, 3 * L / 4, 2)
             turn = angle_diff(np.arctan2(goal[1] - pose[1], goal[0] - pose[0]), pose[2])
@@ -119,9 +132,11 @@ def make_sensors(cfg: Config, rng):
 
 
 def true_ranges(hunter, target_xy, angles, L, r):
-    """Noise-free range of each beam: the nearest of wall and target surface."""
+    """Noise-free range of each beam: the nearest of wall and target surface (target_xy=None: walls only)."""
     phi = hunter[2] + angles
     wall = ray_wall(hunter[0], hunter[1], phi, L)
+    if target_xy is None:
+        return wall
     tgt = ray_circle(hunter[0], hunter[1], phi, target_xy[0], target_xy[1], r)
     return np.minimum(wall, tgt)
 
@@ -139,6 +154,7 @@ def run_trial(cfg: Config, seed, make_agent):
     make_agent(cfg, rng_filter) builds the hunter's brain; agent.act(z, truth) returns
     (v, w, belief). Only the oracle agent looks at `truth`; the filter uses z alone.
     The match ends at center distance <= 2r (collision) or after cfg.T seconds.
+    final_dist is the surface-to-surface gap max(0, center distance - 2r), so a hit scores 0.
     """
     rng_world, rng_motion, rng_sensor, rng_filter = [
         np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(4)
@@ -155,16 +171,28 @@ def run_trial(cfg: Config, seed, make_agent):
     log = {k: [] for k in keys}
     collided = False
     for k in range(n_steps + 1):
-        z = sense(hunter, target[k, :2], angles, b, sigma, L, r, rng_sensor)
+        target_xy = target[k, :2] if cfg.target_present else None
+        z = sense(hunter, target_xy, angles, b, sigma, L, r, rng_sensor)
         v, w, belief = agent.act(z, {"hunter": hunter, "target": target[k]})
-        for key, val in [("hunter", hunter), ("z", z), ("cmd", (v, w)), ("est_h", belief["hunter"]),
-                         ("est_t", belief["target"]), ("cov", belief["cov"]), ("locked", belief["locked"]),
-                         ("particles", belief.get("particles"))]:
+        for key, val in [
+            ("hunter", hunter),
+            ("z", z),
+            ("cmd", (v, w)),
+            ("est_h", belief["hunter"]),
+            ("est_t", belief["target"]),
+            ("cov", belief["cov"]),
+            ("locked", belief["locked"]),
+            ("particles", belief.get("particles")),
+        ]:
             log[key].append(val)
-        collided = np.hypot(*(hunter[:2] - target[k, :2])) <= 2 * r
+        collided = (
+            cfg.target_present and np.hypot(*(hunter[:2] - target[k, :2])) <= 2 * r
+        )
         if collided or k == n_steps:
             break
-        hunter = motion_step(hunter, odom_from_cmd(v, w, dt), cfg.hunter.alpha, L, r, rng=rng_motion)
+        hunter = motion_step(
+            hunter, odom_from_cmd(v, w, dt), cfg.hunter.alpha, L, r, rng=rng_motion
+        )
 
     out = {key: np.array(val) for key, val in log.items() if key != "particles"}
     out["particles"] = log["particles"]
@@ -177,6 +205,8 @@ def run_trial(cfg: Config, seed, make_agent):
         sigma=sigma,
         collided=bool(collided),
         t_end=(n - 1) * dt,
-        final_dist=float(np.hypot(*(out["hunter"][-1, :2] - target[n - 1, :2]))),
+        final_dist=max(
+            0.0, float(np.hypot(*(out["hunter"][-1, :2] - target[n - 1, :2]))) - 2 * r
+        ),
     )
     return out
