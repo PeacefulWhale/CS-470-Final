@@ -65,8 +65,8 @@ class Filter:
     # Beam-model mixture weights: "short" (blocked by the target) and uniform "random" readings.
     w_short: float = 0.1
     w_rand: float = 0.05
-    # Target hit if z < z_wall - gate_k * sigma_eff. The true per-sensor noise is heavier-tailed
-    # than N(0, sigma_eff^2): k = 3 let 17% wall readings through as "hits", k = 6 lets 0.5%.
+    # Target hit if z < z_wall - gate_k * max(sigma_eff, sigma_floor). The true per-sensor noise is heavier-
+    # tailed than N(0, sigma_eff^2): k = 3 let 17% wall readings through as "hits", k = 6 lets 0.5%.
     gate_k: float = 6.0
     q_accel: float = 2.5  # target white-noise acceleration spectral density [ft^2/s^3]
     target_in_weights: bool = True  # add the Kalman innovation likelihood to the particle weights  # target white-noise acceleration spectral density [ft^2/s^3]

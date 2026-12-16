@@ -47,8 +47,15 @@ def hunter_error(est_h, true_h):
     return np.column_stack([est_h[:, :2] - true_h[:, :2], angle_diff(est_h[:, 2], true_h[:, 2])])
 
 
+# Variance floor added to P before inverting [ft^2, rad^2] (the scale of the filter's jitter floor).
+# A hunter pinned against a wall has every particle clamped to the same coordinate, so P is exactly
+# singular there; any real error in that direction still scores as over-confidence.
+P_FLOOR = 1e-6
+
+
 def nees(e, P):
-    """eps_k = e_k^T P_k^-1 e_k for stacked errors e (n, d) and covariances P (n, d, d)."""
+    """eps_k = e_k^T (P_k + P_FLOOR I)^-1 e_k for stacked errors e (n, d) and covariances P (n, d, d)."""
+    P = P + P_FLOOR * np.eye(P.shape[-1])
     return np.einsum("ni,ni->n", e, np.linalg.solve(P, e[..., None])[..., 0])
 
 
@@ -60,11 +67,13 @@ def anees_bounds(n_x, S, conf=0.95):
 
 
 def rmse_in(e_xy):
-    """Root mean squared position error in inches, from (n, 2) errors in feet."""
-    return FT_TO_IN * np.sqrt(np.mean(np.sum(e_xy**2, axis=1)))
+    """Root mean squared position error in inches, from (n, 2) errors in feet (NaN if no steps)."""
+    return FT_TO_IN * np.sqrt(np.mean(np.sum(e_xy**2, axis=1))) if len(e_xy) else np.nan
 
 
-# Scoring window: NEES is only meaningful once global localization has settled on a mode.
+# Scoring window for open-loop tracking runs (Milestones 2-3): steady-state consistency, after global
+# localization has settled. Closed-loop matches (Milestone 4) are scored from the first step, so
+# the cost of becoming confident counts against the filter (and t_converge / t_track report it).
 BURN_IN_S = 5.0
 # A run counts as converged from the step after which its aligned position error stays
 # under LOCK_FT. NEES before that is masked (NaN): consistency is defined for tracking,
@@ -78,13 +87,14 @@ def converged_step(pos_err):
     return 0 if len(bad) == 0 else bad[-1] + 1
 
 
-def episode_metrics(log, L=12.0):
+def episode_metrics(log, L=12.0, mask_unconverged=True):
     """Per-step errors and NEES for one match, for the filtered ("filt") and h-step predicted ("pred") belief.
 
     Errors use the truth rotated by the k that best matches the hunter estimate (hunter and target
     rotated together). NEES on the 3D hunter pose, the 5D pose + target position, and the full 7D
-    state. Every NEES is NaN before the hunter converged; the target ones also before the first
-    target detection, and the "pred" ones until a prediction exists (the first h steps).
+    state. With mask_unconverged every NEES is NaN before the hunter converged (open-loop scoring);
+    the target ones are NaN before the first target detection, and the "pred" ones until a
+    prediction exists (the first h steps).
     Returns a dict of per-step arrays plus "conv" (convergence step).
     """
     out, n = {}, len(log["hunter"])
@@ -105,7 +115,8 @@ def episode_metrics(log, L=12.0):
     conv = converged_step(np.hypot(out["filt_err"][:, 0], out["filt_err"][:, 1]))
     first_lock = np.argmax(log["locked"]) if log["locked"].any() else n
     for key in [k for k in out if "nees" in k]:
-        out[key][:conv] = np.nan
+        if mask_unconverged:
+            out[key][:conv] = np.nan
         if not key.endswith("3"):
             out[key][:first_lock] = np.nan
     out["conv"], out["first_lock"] = conv, first_lock

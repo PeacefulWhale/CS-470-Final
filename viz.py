@@ -4,6 +4,7 @@
   uv run python viz.py --seed 3 --save run.gif   # write a GIF instead
   uv run python viz.py --seed 3 --png run.png    # static trajectory summary
   uv run python viz.py --seed 3 --empty --filter wander   # Milestone 2: particle filter alone
+  uv run python viz.py --seed 3 --filter belief           # Milestone 4: closed loop on the filter's belief
 Solid circles are the truth, dashed ones the hunter's belief; lines are the sensor rays.
 """
 
@@ -15,10 +16,10 @@ import numpy as np
 from matplotlib.animation import FuncAnimation, PillowWriter
 from matplotlib.patches import Circle
 
-from config import Config
 from controller import FilterAgent, OracleAgent
 from metrics import align_mod90
 from rbpf import rotate90
+from runner import make_cfg
 from sim import run_trial
 
 
@@ -105,14 +106,15 @@ def main():
     ap.add_argument("--stride", type=int, default=1, help="animate every k-th step")
     ap.add_argument(
         "--filter",
-        choices=["wander", "oracle"],
+        choices=["wander", "oracle", "belief"],
         default=None,
-        help="run the particle filter, driving by wander or the oracle controller",
+        help="run the particle filter, driving by wander, the oracle controller, or the filter's belief",
     )
+    ap.add_argument("--noise", choices=["low", "default", "high"], default="default")
     ap.add_argument("--empty", action="store_true", help="no target (Milestone 2)")
     a = ap.parse_args()
 
-    cfg = Config()
+    cfg = make_cfg(noise=a.noise, closed_loop=True)
     if a.lam is not None:
         cfg.control.lam = a.lam
     if a.formation:

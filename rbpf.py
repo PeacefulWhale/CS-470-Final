@@ -35,8 +35,10 @@ class RBPF:
         self.M = f.M
         self.angles = sensor_angles(cfg.sensors)
         self.sig2 = sigma_eff2(cfg.noise)
-        # Variance used by the wall likelihood, floored: a very sharp likelihood starves a fixed
-        # number of particles (deprivation), so the filter may assume more noise than the hyperpriors give.
+        # Variance used by the wall likelihood and the target gate, floored: a very sharp likelihood
+        # starves a fixed number of particles (deprivation), so the filter may assume more noise than
+        # the hyperpriors give. The gate must also exceed the particles' own pose error, or wall
+        # returns read as target hits. The target measurement noise keeps the true sigma_eff.
         self.sig2_wall = max(self.sig2, f.sigma_floor**2)
         self.beta = f.beta0 * min(1.0, f.B_eff / len(self.angles))
         self.alpha = tuple(f.alpha_scale * a for a in cfg.hunter.alpha)
@@ -117,7 +119,7 @@ class RBPF:
         cs = np.cos(phi), np.sin(phi)
         z_wall = ray_wall(x, y, phi, L, cs)
         resid = z - z_wall - self.cfg.noise.mu_b
-        sd = np.sqrt(self.sig2)
+        sd = np.sqrt(self.sig2_wall)  # gate width: floored too, so it also covers the pose error
 
         # Pose likelihood: hit / short / random beam mixture.
         w_hit = 1 - f.w_short - f.w_rand

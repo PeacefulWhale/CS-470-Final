@@ -96,10 +96,13 @@ class Wander:
 
 
 class FilterAgent:
-    """Runs the RBPF on the sensor readings and drives with drive = "wander" | "oracle".
+    """Runs the RBPF on the sensor readings and drives with drive = "wander" | "oracle" | "belief".
 
     The logged belief is always the filter's. In Milestones 2-3 the steering comes from a test
-    driver so that filter errors cannot feed back into the trajectory.
+    driver (wander, or guidance on the true state) so that filter errors cannot feed back into the
+    trajectory. "belief" closes the loop (Milestone 4): guidance runs on the filter's dominant mode.
+    The target's range and bearing relative to the hunter are the same in every symmetric mode, so
+    steering is correct even when the filter has picked a rotated copy of the arena.
 
     h-step prediction: the agent keeps the particle sets of the last h steps and the commands
     since; at step t it pushes the set from t-h through those commands without measurements,
@@ -130,11 +133,13 @@ class FilterAgent:
             self.past_states.append(self.pf.state())
         if self.log_particles:
             belief["particles"] = folded
+        v_prev = self.u[0] if self.u else 0.0
         if self.drive == "wander":
             v, w = self.wander(truth)
-        else:
-            v_prev = self.u[0] if self.u else 0.0
+        elif self.drive == "oracle":
             v, w = command(oracle_belief(truth), v_prev, self.cfg.hunter, self.cfg.control)
+        else:
+            v, w = command(belief, v_prev, self.cfg.hunter, self.cfg.control)
         self.u = (v, w)
         self.past_u.append(self.u)
         return v, w, belief
