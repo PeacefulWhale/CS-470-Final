@@ -13,7 +13,10 @@ proportional to the LOS rate. The PN weight c = 1 / (1 + tr(P_vel) / sigma_v0^2)
 when the target velocity is well known and falls to 0 (pure pursuit) when it is not.
 """
 
+from collections import deque
+
 import numpy as np
+
 from geometry import angle_diff
 from rbpf import RBPF
 from sim import random_maneuver
@@ -50,13 +53,9 @@ def command(belief, v_prev, robot, ctrl):
 
 
 def oracle_belief(truth):
-    """A belief equal to the ground truth, with (almost) zero covariance."""
-    return {
-        "hunter": truth["hunter"].copy(),
-        "target": truth["target"][[0, 1, 3, 4]].copy(),
-        "cov": np.eye(7) * 1e-9,
-        "locked": True,
-    }
+    """A belief equal to the ground truth, with (almost) zero covariance (prediction = truth too)."""
+    h, t, cov = truth["hunter"].copy(), truth["target"][[0, 1, 3, 4]].copy(), np.eye(7) * 1e-9
+    return {"hunter": h, "target": t, "cov": cov, "locked": True, "pred_h": h, "pred_t": t, "pred_cov": cov}
 
 
 class OracleAgent:
@@ -101,6 +100,10 @@ class FilterAgent:
 
     The logged belief is always the filter's. In Milestones 2-3 the steering comes from a test
     driver so that filter errors cannot feed back into the trajectory.
+
+    h-step prediction: the agent keeps the particle sets of the last h steps and the commands
+    since; at step t it pushes the set from t-h through those commands without measurements,
+    giving p(X_t, alpha_t | z_{1:t-h}, u_{1:t}) to score against the truth at t.
     """
 
     def __init__(self, cfg, rng, drive="wander", log_particles=False):
@@ -109,25 +112,29 @@ class FilterAgent:
         self.pf = RBPF(cfg, filter_rng)
         self.wander = Wander(cfg, drive_rng)
         self.u = None  # last command, needed for the next predict step
+        self.h = round(cfg.filter.horizon / cfg.dt)
+        self.past_states, self.past_u = deque(maxlen=self.h), deque(maxlen=self.h)
 
     def act(self, z, truth):
         if self.u is not None:
             self.pf.predict(*self.u)
         self.pf.update(z)
-        mean, cov_h, folded = self.pf.fold_to_mode()
-        cov = np.eye(7) * 1e6  # target block unknown until Milestone 3
-        cov[:3, :3] = cov_h
-        belief = {"hunter": mean, "target": np.zeros(4), "cov": cov, "locked": False}
+        mean, cov, folded = self.pf.belief()
+        belief = {"hunter": mean[:3], "target": mean[3:], "cov": cov, "locked": self.pf.seen}
+        if self.h > 0 and len(self.past_states) == self.h:
+            pm, pc, _ = self.pf.belief(self.pf.propagate(self.past_states[0], self.past_u))
+        else:
+            pm, pc = np.full(7, np.nan), np.full((7, 7), np.nan)
+        belief.update(pred_h=pm[:3], pred_t=pm[3:], pred_cov=pc)
+        if self.h > 0:
+            self.past_states.append(self.pf.state())
         if self.log_particles:
             belief["particles"] = folded
         if self.drive == "wander":
             v, w = self.wander(truth)
         else:
-            v, w = command(
-                oracle_belief(truth),
-                self.u[0] if self.u else 0.0,
-                self.cfg.hunter,
-                self.cfg.control,
-            )
+            v_prev = self.u[0] if self.u else 0.0
+            v, w = command(oracle_belief(truth), v_prev, self.cfg.hunter, self.cfg.control)
         self.u = (v, w)
+        self.past_u.append(self.u)
         return v, w, belief

@@ -7,9 +7,10 @@ runs, a consistent filter's ANEES lies in the two-sided chi^2 interval chi2(nS)/
 """
 
 import numpy as np
+from scipy.stats import chi2
+
 from geometry import angle_diff
 from rbpf import rotate90
-from scipy.stats import chi2
 
 FT_TO_IN = 12.0
 
@@ -43,9 +44,7 @@ def align_mod90(est_h, true_h, true_t=None, L=12.0):
 
 def hunter_error(est_h, true_h):
     """Pose error [dx, dy, dtheta] with the heading difference wrapped."""
-    return np.column_stack(
-        [est_h[:, :2] - true_h[:, :2], angle_diff(est_h[:, 2], true_h[:, 2])]
-    )
+    return np.column_stack([est_h[:, :2] - true_h[:, :2], angle_diff(est_h[:, 2], true_h[:, 2])])
 
 
 def nees(e, P):
@@ -79,11 +78,35 @@ def converged_step(pos_err):
     return 0 if len(bad) == 0 else bad[-1] + 1
 
 
-def hunter_metrics(log, L=12.0):
-    """Per-step aligned hunter errors, NEES (NaN before convergence), and convergence step."""
-    true_h, _, _ = align_mod90(log["est_h"], log["hunter"], L=L)
-    e = hunter_error(log["est_h"], true_h)
-    eps = nees(e, log["cov"][:, :3, :3])
-    conv = converged_step(np.hypot(e[:, 0], e[:, 1]))
-    eps[:conv] = np.nan
-    return {"err": e, "nees": eps, "conv": conv}
+def episode_metrics(log, L=12.0):
+    """Per-step errors and NEES for one match, for the filtered ("filt") and h-step predicted ("pred") belief.
+
+    Errors use the truth rotated by the k that best matches the hunter estimate (hunter and target
+    rotated together). NEES on the 3D hunter pose, the 5D pose + target position, and the full 7D
+    state. Every NEES is NaN before the hunter converged; the target ones also before the first
+    target detection, and the "pred" ones until a prediction exists (the first h steps).
+    Returns a dict of per-step arrays plus "conv" (convergence step).
+    """
+    out, n = {}, len(log["hunter"])
+    for tag, est_h, est_t, P in [
+        ("filt", log["est_h"], log["est_t"], log["cov"]),
+        ("pred", log["pred_h"], log["pred_t"], log["pred_cov"]),
+    ]:
+        valid = ~np.isnan(est_h[:, 0])
+        est_h, est_t = np.nan_to_num(est_h), np.nan_to_num(est_t)
+        P = np.where(valid[:, None, None], np.nan_to_num(P), np.eye(7))
+        true_h, true_t, _ = align_mod90(est_h, log["hunter"], log["target"], L=L)
+        e = np.column_stack([hunter_error(est_h, true_h), est_t - true_t[:, [0, 1, 3, 4]]])
+        out[f"{tag}_err"] = np.where(valid[:, None], e, np.nan)
+        for d in (3, 5, 7):
+            eps = nees(e[:, :d], P[:, :d, :d])
+            eps[~valid] = np.nan
+            out[f"{tag}_nees{d}"] = eps
+    conv = converged_step(np.hypot(out["filt_err"][:, 0], out["filt_err"][:, 1]))
+    first_lock = np.argmax(log["locked"]) if log["locked"].any() else n
+    for key in [k for k in out if "nees" in k]:
+        out[key][:conv] = np.nan
+        if not key.endswith("3"):
+            out[key][:first_lock] = np.nan
+    out["conv"], out["first_lock"] = conv, first_lock
+    return out

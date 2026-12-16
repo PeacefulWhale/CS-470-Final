@@ -12,10 +12,11 @@ from functools import partial
 
 import matplotlib.pyplot as plt
 import numpy as np
-from config import Config
-from controller import FilterAgent, OracleAgent
 from matplotlib.animation import FuncAnimation, PillowWriter
 from matplotlib.patches import Circle
+
+from config import Config
+from controller import FilterAgent, OracleAgent
 from metrics import align_mod90
 from rbpf import rotate90
 from sim import run_trial
@@ -38,11 +39,7 @@ def summary(log, cfg, path):
     for P, c in [(H, "b"), (T, "r")]:
         ax.add_patch(Circle(P[0, :2], cfg.arena.r, fill=False, ec=c, ls=":"))
         ax.add_patch(Circle(P[-1, :2], cfg.arena.r, fill=False, ec=c))
-    outcome = (
-        f"hit at {log['t_end']:.2f}s"
-        if log["collided"]
-        else f"miss, final dist {log['final_dist'] * 12:.1f} in"
-    )
+    outcome = f"hit at {log['t_end']:.2f}s" if log["collided"] else f"miss, final dist {log['final_dist'] * 12:.1f} in"
     ax.set_title(outcome)
     ax.legend(loc="upper left")
     fig.savefig(path, dpi=110, bbox_inches="tight")
@@ -62,10 +59,7 @@ def animate(log, cfg, save=None, stride=1):
     for p in (hunter, target, est_h, est_t):
         ax.add_patch(p)
     (heading,) = ax.plot([], [], "k-", lw=2)
-    rays = [
-        ax.plot([], [], "-", color="tab:orange", lw=0.7, alpha=0.7)[0]
-        for _ in log["angles"]
-    ]
+    rays = [ax.plot([], [], "-", color="tab:orange", lw=0.7, alpha=0.7)[0] for _ in log["angles"]]
     cloud = ax.scatter([], [], s=2, c="tab:green", alpha=0.3)
     title = ax.set_title("")
     frames = range(0, len(log["t"]), stride)
@@ -92,9 +86,7 @@ def animate(log, cfg, save=None, stride=1):
         title.set_text(f"t = {log['t'][k]:.2f} s")
         return [hunter, target, est_h, est_t, heading, cloud, title, *rays]
 
-    anim = FuncAnimation(
-        fig, update, frames=frames, interval=1000 * cfg.dt * stride, blit=False
-    )
+    anim = FuncAnimation(fig, update, frames=frames, interval=1000 * cfg.dt * stride, blit=False)
     if save:
         anim.save(save, writer=PillowWriter(fps=int(1 / (cfg.dt * stride))))
         print(f"wrote {save}")
@@ -103,13 +95,9 @@ def animate(log, cfg, save=None, stride=1):
 
 
 def main():
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument(
-        "--lam", type=float, default=None, help="PN constant (0 = pure pursuit)"
-    )
+    ap.add_argument("--lam", type=float, default=None, help="PN constant (0 = pure pursuit)")
     ap.add_argument("--formation", default=None)
     ap.add_argument("--N", type=int, default=None)
     ap.add_argument("--save", default=None, help="write the animation to this .gif")
@@ -137,9 +125,7 @@ def main():
     else:
         agent = OracleAgent
     log = run_trial(cfg, a.seed, agent)
-    print(
-        f"collided={log['collided']}  t_end={log['t_end']:.2f}s  final_dist={log['final_dist'] * 12:.1f} in"
-    )
+    print(f"collided={log['collided']}  t_end={log['t_end']:.2f}s  final_dist={log['final_dist'] * 12:.1f} in")
     if a.png:
         summary(log, cfg, a.png)
     if a.save or not a.png:

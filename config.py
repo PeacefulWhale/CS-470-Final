@@ -54,13 +54,29 @@ class Control:
 @dataclass
 class Filter:
     M: int = 2000  # particles
-    # Likelihood tempering: beta = beta0 * min(1, B_eff / N). beta0 = 1 with a finite
-    # B_eff is the textbook beam-count rule; see the Milestone 2 notes for the tuning.
-    beta0: float = 0.8
+    # Likelihood tempering: beta = beta0 * min(1, B_eff / N); finite B_eff is the textbook beam-count rule.
+    # With the sigma floor below, no tempering (beta = 1) is the most consistent; see the changelog.
+    beta0: float = 1.0
     B_eff: float = np.inf
+    # Minimum beam std the wall likelihood assumes [ft] (0 = off). A likelihood sharper than this
+    # starves M particles (deprivation): over-confident at high N, lost at low noise.
+    sigma_floor: float = 0.15
     ess_frac: float = 0.5  # resample when ESS < ess_frac * M
-    # Weight of the uniform "unexplained reading" term in the beam mixture.
+    # Beam-model mixture weights: "short" (blocked by the target) and uniform "random" readings.
+    w_short: float = 0.1
     w_rand: float = 0.05
+    # Target hit if z < z_wall - gate_k * sigma_eff. The true per-sensor noise is heavier-tailed
+    # than N(0, sigma_eff^2): k = 3 let 17% wall readings through as "hits", k = 6 lets 0.5%.
+    gate_k: float = 6.0
+    q_accel: float = 2.5  # target white-noise acceleration spectral density [ft^2/s^3]
+    target_in_weights: bool = True  # add the Kalman innovation likelihood to the particle weights  # target white-noise acceleration spectral density [ft^2/s^3]
+    # Negative information: on/off (for the ablation), floor eps on 1 - p_occ, and the std
+    # [ft] added to a contradicted target position (scaled by p_occ).
+    neg_info: bool = True
+    ni_weights: bool = True  # also down-weight particles (False: covariance inflation only)
+    ni_eps: float = 0.05
+    ni_inflate: float = 0.2
+    horizon: float = 0.5  # h-step prediction horizon [s]
     # Filter motion noise = alpha_scale * true alpha.
     alpha_scale: float = 1.0
     # Fraction of particles re-drawn uniformly per update while the filter is lost.
@@ -78,9 +94,8 @@ class Config:
     noise: Noise = field(default_factory=Noise)
     control: Control = field(default_factory=Control)
     filter: Filter = field(default_factory=Filter)
-    target_present: bool = (
-        True  # False: empty arena (Milestone 2), the target is never sensed or hit
-    )
+    target_present: bool = True  # False: empty arena (Milestone 2), the target is never sensed or hit
+    stop_on_collision: bool = True  # False lets filter tests run the full T with wander driving
     dt: float = 0.05  # 20 Hz
     T: float = 30.0  # match length [s]
 
@@ -96,9 +111,7 @@ def sensor_angles(s: Sensors) -> np.ndarray:
         return np.linspace(-X / 2, X / 2, N) if N > 1 else np.zeros(1)
     if s.formation == "front_eyes":
         n_front = N - s.n_eyes
-        front = (
-            np.linspace(-X / 2, X / 2, n_front) if n_front > 1 else np.zeros(n_front)
-        )
+        front = np.linspace(-X / 2, X / 2, n_front) if n_front > 1 else np.zeros(n_front)
         # Eyes split the back arc (2*pi - X) into n_eyes + 1 equal gaps, keeping them far from the front arc.
         j = np.arange(1, s.n_eyes + 1)
         eyes = X / 2 + (2 * np.pi - X) * j / (s.n_eyes + 1)
