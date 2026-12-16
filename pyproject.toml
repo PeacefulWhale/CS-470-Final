@@ -1,0 +1,19 @@
+[project]
+name = "cs470-rbpf"
+version = "0.1.0"
+description = "Rao-Blackwellized particle filter hunter/target simulation (CS 470 final project)"
+requires-python = ">=3.13"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "scipy>=1.18.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
