@@ -47,9 +47,9 @@ def summary(log, cfg, path):
     print(f"wrote {path}")
 
 
-def animate(log, cfg, save=None, stride=1):
+def scene(ax, log, cfg):
+    """Draw the arena on ax and return update(k), which moves every artist to step k of the log."""
     L, r = cfg.arena.L, cfg.arena.r
-    fig, ax = plt.subplots(figsize=(6, 6))
     draw_arena(ax, L)
     hunter, target = (
         Circle((0, 0), r, color="tab:blue", alpha=0.6),
@@ -63,7 +63,6 @@ def animate(log, cfg, save=None, stride=1):
     rays = [ax.plot([], [], "-", color="tab:orange", lw=0.7, alpha=0.7)[0] for _ in log["angles"]]
     cloud = ax.scatter([], [], s=2, c="tab:green", alpha=0.3)
     title = ax.set_title("")
-    frames = range(0, len(log["t"]), stride)
     # The belief may sit in any of the 4 symmetric copies of the arena; for display, rotate
     # it back into the truth's frame (k_back undoes the k that aligns truth to the belief).
     _, _, k_align = align_mod90(log["est_h"], log["hunter"], L=L)
@@ -87,6 +86,13 @@ def animate(log, cfg, save=None, stride=1):
         title.set_text(f"t = {log['t'][k]:.2f} s")
         return [hunter, target, est_h, est_t, heading, cloud, title, *rays]
 
+    return update
+
+
+def animate(log, cfg, save=None, stride=1):
+    fig, ax = plt.subplots(figsize=(6, 6))
+    update = scene(ax, log, cfg)
+    frames = range(0, len(log["t"]), stride)
     anim = FuncAnimation(fig, update, frames=frames, interval=1000 * cfg.dt * stride, blit=False)
     if save:
         anim.save(save, writer=PillowWriter(fps=int(1 / (cfg.dt * stride))))

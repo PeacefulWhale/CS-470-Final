@@ -30,12 +30,23 @@ NOISE = {"low": 0.25, "default": 1.0, "high": 2.0, "x4": 4.0, "x8": 8.0}  # x4, 
 LEVELS = ("low", "default", "high")  # the main sweep
 
 
-def make_cfg(formation="360", N=8, target=True, noise="default", speed=1.0, closed_loop=False, **filter_overrides):
+def make_cfg(
+    formation="360",
+    N=8,
+    target=True,
+    noise="default",
+    speed=1.0,
+    closed_loop=False,
+    search="spin",
+    lam=None,
+    **filter_overrides,
+):
     """A Config for one grid cell.
 
     Open loop (Milestones 2-3) runs the full T (no stop on collision) so every run gives 30 s of
     tracking data. closed_loop stops at collision. speed scales the target's v_max and w_max
-    (target/hunter speed ratio = speed, since both default to 4 ft/s).
+    (target/hunter speed ratio = speed, since both default to 4 ft/s). search is the lost-target
+    behaviour (Control.search); lam overrides the PN constant (0 = pure pursuit).
     """
     cfg = Config()
     cfg.target_present = target
@@ -47,6 +58,9 @@ def make_cfg(formation="360", N=8, target=True, noise="default", speed=1.0, clos
     cfg.hunter.alpha = tuple(a * s**2 for a in cfg.hunter.alpha)
     cfg.target.v_max *= speed
     cfg.target.w_max *= speed
+    cfg.control.search = search
+    if lam is not None:
+        cfg.control.lam = lam
     for key, val in filter_overrides.items():
         setattr(cfg.filter, key, val)
     return cfg
@@ -124,6 +138,54 @@ GRIDS = {
         ]
         + [(f"oracle {lvl}", make_cfg(noise=lvl, speed=2.0, closed_loop=True), "oracle") for lvl in ("x4", "x8")]
     ),
+    # Particle count: the closed-loop over-confidence is a start-up deprivation effect (the first scans
+    # leave nearly all weight on the one particle nearest the truth), so it should shrink as M grows.
+    "m4_particles": lambda: [
+        (f"{f} N={N} M={M}", make_cfg(f, N, closed_loop=True, M=M), "belief")
+        for f in ("360", "front")
+        for N in (8, 32)
+        for M in (250, 500, 1000, 2000, 5000, 10000)
+    ],
+    # Guidance ablation: PN + PP blend (lam = 3) vs pure pursuit (lam = 0) against faster targets, steering
+    # on the filter's belief and on the true state (where only the guidance law differs).
+    "m4_guidance": lambda: (
+        [
+            (
+                f"{f} N={N} {lvl} x{k} lam={lam:g}",
+                make_cfg(f, N, noise=lvl, speed=k, closed_loop=True, lam=lam),
+                "belief",
+            )
+            for lvl in ("default", "high")
+            for k in (1.0, 1.5, 2.0)
+            for f in ("360", "front")
+            for N in (8, 32)
+            for lam in (0.0, 3.0)
+        ]
+        + [
+            (f"oracle {lvl} x{k} lam={lam:g}", make_cfg(noise=lvl, speed=k, closed_loop=True, lam=lam), "oracle")
+            for lvl in ("default", "high")
+            for k in (1.0, 1.5, 2.0)
+            for lam in (0.0, 3.0)
+        ]
+    ),
+    # Negative information in the closed loop (Milestone 3 tested it with test driving only), target twice as
+    # fast, up to the noise where the target starts getting lost.
+    "m4_ni": lambda: [
+        (f"{f} N={N} {lvl} NI={ni}", make_cfg(f, N, noise=lvl, speed=2.0, closed_loop=True, neg_info=ni), "belief")
+        for lvl in ("default", "high", "x4")
+        for f in ("360", "front")
+        for N in (4, 16)
+        for ni in (True, False)
+    ],
+    # Lost-target behaviour: spin in place vs chase the coasting estimate, in the conditions where the
+    # target gets lost (target twice as fast, high to x8 noise).
+    "m4_search": lambda: [
+        (f"{f} N={N} {lvl} {mode}", make_cfg(f, N, noise=lvl, speed=2.0, closed_loop=True, search=mode), "belief")
+        for lvl in ("high", "x4", "x8")
+        for mode in ("spin", "chase")
+        for f in FORMATIONS
+        for N in COUNTS
+    ],
 }
 
 
@@ -153,6 +215,10 @@ def one_trial(job):
         "noise": cfg.noise.tau,
         "speed_ratio": cfg.target.v_max / cfg.hunter.v_max,
         "drive": drive,
+        "search": cfg.control.search,
+        "M": cfg.filter.M,
+        "lam": cfg.control.lam,
+        "neg_info": int(cfg.filter.neg_info),
         "t_converge": m["conv"] * cfg.dt if m["conv"] < n else np.nan,
         "t_first_seen": m["first_lock"] * cfg.dt if m["first_lock"] < n else np.nan,
         "t_track": first_track * cfg.dt if first_track < n else np.nan,

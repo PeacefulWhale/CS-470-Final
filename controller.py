@@ -29,11 +29,15 @@ def command(belief, v_prev, robot, ctrl):
     P_pos = belief["cov"][3:5, 3:5]
     P_vel = belief["cov"][5:7, 5:7]
 
-    # Target-acquisition fallback: spin in place (with a slow creep) until the target is found.
-    if not belief["locked"] or np.sqrt(np.trace(P_pos) / 2) > ctrl.search_pos_std:
+    # Target-acquisition fallback: spin in place (with a slow creep) until the target is found. With
+    # search = "chase", a target that was seen and then lost is chased at its estimate first, and the
+    # spin resumes once that estimate is reached (within R_min) without the target turning up.
+    dx, dy = tx - x, ty - y
+    lost = np.sqrt(np.trace(P_pos) / 2) > ctrl.search_pos_std
+    at_estimate = np.hypot(dx, dy) < ctrl.R_min
+    if not belief["locked"] or (lost and (ctrl.search == "spin" or at_estimate)):
         return 0.1 * robot.v_max, robot.w_max
 
-    dx, dy = tx - x, ty - y
     dvx, dvy = tvx - v_prev * np.cos(th), tvy - v_prev * np.sin(th)
     R = max(np.hypot(dx, dy), ctrl.R_min)  # close-range singularity guard
     beta = np.arctan2(dy, dx)

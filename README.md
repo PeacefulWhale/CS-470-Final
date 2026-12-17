@@ -9,7 +9,7 @@ uv run python viz.py --seed 3                  # watch one match (--save x.gif, 
 uv run python viz.py --seed 3 --empty --filter wander   # particle filter alone in the empty arena
 uv run python viz.py --seed 3 --filter wander  # full RBPF with the target (Milestone 3)
 uv run python viz.py --seed 3 --filter belief  # closed loop: steering on the filter's belief (Milestone 4)
-uv run python runner.py --grid m4 --seeds 50   # paired Monte Carlo -> ../data/m4/ (grids: m2, m2_tune, m3, m3_wallw, m3_ni, m4, m4_speed, m4_stress)
+uv run python runner.py --grid m4 --seeds 50   # paired Monte Carlo -> ../data/m4/ (grids: m2, m2_tune, m3, m3_wallw, m3_ni, m4, m4_speed, m4_stress, m4_particles, m4_search, m4_guidance, m4_ni)
 uv run python analyze.py ../data/m4            # tables (interception, RMSE, ANEES) and anees.png
 ```
 

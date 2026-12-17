@@ -49,6 +49,9 @@ class Control:
     R_min: float = 1.0  # range floor in the LOS-rate denominator [ft]
     beta_dot_deadband: float = 0.02  # ignore |LOS rate| below this [rad/s]
     search_pos_std: float = 2.0  # search if target position std exceeds this [ft]
+    # Once the target has been seen and then lost: "spin" in place as before first contact, or "chase" the
+    # filter's (coasting) estimate with the same guidance law (pure pursuit as P_vel grows), spinning on arrival.
+    search: str = "chase"
 
 
 @dataclass
