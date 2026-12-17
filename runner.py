@@ -37,7 +37,7 @@ def make_cfg(
     noise="default",
     speed=1.0,
     closed_loop=False,
-    search="spin",
+    search=None,
     lam=None,
     **filter_overrides,
 ):
@@ -45,8 +45,8 @@ def make_cfg(
 
     Open loop (Milestones 2-3) runs the full T (no stop on collision) so every run gives 30 s of
     tracking data. closed_loop stops at collision. speed scales the target's v_max and w_max
-    (target/hunter speed ratio = speed, since both default to 4 ft/s). search is the lost-target
-    behaviour (Control.search); lam overrides the PN constant (0 = pure pursuit).
+    (target/hunter speed ratio = speed, since both default to 4 ft/s). search overrides the lost-target
+    behaviour (Control.search, default from config.py); lam overrides the PN constant (0 = pure pursuit).
     """
     cfg = Config()
     cfg.target_present = target
@@ -58,7 +58,8 @@ def make_cfg(
     cfg.hunter.alpha = tuple(a * s**2 for a in cfg.hunter.alpha)
     cfg.target.v_max *= speed
     cfg.target.w_max *= speed
-    cfg.control.search = search
+    if search is not None:
+        cfg.control.search = search
     if lam is not None:
         cfg.control.lam = lam
     for key, val in filter_overrides.items():
